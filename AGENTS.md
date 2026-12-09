@@ -4,7 +4,9 @@ Rules for agents working in this repository.
 
 ## The specification stands alone
 
-`docs/project-management-mcp-specification.md` describes project-management-mcp as a fresh design. It knows other systems only through their public contracts.
+The specification in `docs/` describes project-management-mcp as a fresh design: an overview (`docs/README.md`), one document per module, and `docs/operations.md`. It knows other systems only through their public contracts.
+
+- **One document per stand-alone module.** Each module document covers one module completely: its boundary, the modules it uses and is used by, its API (a typed interface and an equivalent HTTP API), behaviour, configuration, limits, how it runs alone, verification and source files. A module uses another only through that module's API. A change to a module's API updates both forms and every document that uses it, and keeps the dependency graph in `docs/README.md` free of cycles.
 
 - **The messagebus contract is its published API reference:** <https://messagebus.gunesis.net/docs/> (machine-readable: <https://messagebus.gunesis.net/docs/openapi.json>). Everything the specification says about the messagebus (the event queue) must strictly comply with that reference:
   - use only the operations, request fields, headers, statuses and behaviours it documents;
