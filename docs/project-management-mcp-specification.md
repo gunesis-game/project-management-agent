@@ -4,11 +4,11 @@
 | --- | --- |
 | **Application** | project-management-mcp — Content-Addressable Knowledge and Rules MCP Server |
 | **Repository** | [gunesis-game/project-management-mcp](https://github.com/gunesis-game/project-management-mcp) |
-| **Channel service** | The event queue at `https://messagebus.gunesis.net`, used only through its public HTTP API (§3.5, §11.2) |
+| **Channel service** | The event queue at `https://messagebus.gunesis.net`, used only as its [messagebus API reference](https://messagebus.gunesis.net/docs/) describes it (§3.5, §11.2) |
 | **Document date** | 2026-12-09 |
 | **Status of this document** | Target specification. The application has two sides. Its **front** is the public MCP contract. Its **backend** is everything behind that contract: the domain logic, the Markdown ↔ JSON transformation, and one pub/sub channel. There is no SQL and no database in the application. Open points are listed in §18. |
 
-This document describes the whole application in one place: its purpose, architecture, runtime lifecycle, the public interface it offers to MCP consumers, the knowledge model and Markdown grammar, the exact behaviour of every operation, the security model, the channel contract, configuration, deployment and verification. It is written so that a reader could implement, operate or integrate with project-management-mcp from this document alone. Of the event queue it relies only on the public HTTP contract stated in §3.5 and §11.2.
+This document describes the whole application in one place: its purpose, architecture, runtime lifecycle, the public interface it offers to MCP consumers, the knowledge model and Markdown grammar, the exact behaviour of every operation, the security model, the channel contract, configuration, deployment and verification. It is written so that a reader could implement, operate or integrate with project-management-mcp from this document alone. Of the event queue it relies only on its published contract, the [messagebus API reference](https://messagebus.gunesis.net/docs/) (OpenAPI at `/docs/openapi.json`), as summarised in §3.5 and §11.2. Where this document and that reference differ, the reference wins.
 
 ---
 
@@ -95,7 +95,7 @@ project-management-mcp lets AI agents **discover, retrieve, author and reuse foc
 | **Principal** | Internal stable caller identity: SHA-256 hex of `JSON.stringify([issuer, subject])`. Used only for quotas, concurrency and cursor binding. |
 | **Stage** | A deployment: `rc` (release candidate) or `production`. |
 | **Isolate** | A Cloudflare Workers runtime instance. Each isolate holds its own application instance, limiters and budgets. |
-| **Event queue** | The publish/subscribe service at `https://messagebus.gunesis.net`, known here only by its public HTTP API: its channels broadcast each message to every subscriber connected at that moment and store nothing. |
+| **Event queue** | The publish/subscribe service at `https://messagebus.gunesis.net`, known here only by its published API reference (`/docs`): its channels broadcast each message to every subscriber connected at that moment and store nothing. |
 | **Front / backend** | Two sides of the one application. The front is the public MCP contract; the backend is everything behind it: domain logic, Markdown ↔ JSON, and the channel. There is no separate backend service. |
 | **Channel** | The one event queue channel a stage uses for all knowledge records (§11.1). |
 | **Record** | The JSON form of one internal entity revision (DOCUMENT, FRAME, CONTEXT, RULE, CONTENT) on the channel (§7.3). Immutable once published. |
@@ -146,7 +146,7 @@ flowchart LR
     end
     PA -->|"Cf-Access-Jwt-Assertion<br/>+ ctx.access.aud"| Front
     Front -->|"JWKS fetch"| PA
-    Back -->|"GET /subscribe (SSE)<br/>POST /publish<br/>(service credential, §18 P1)"| MA["Cloudflare Access<br/>event queue API"]
+    Back -->|"POST /channels<br/>GET /subscribe (SSE)<br/>POST /publish<br/>(cf-access-token, §18 P1)"| MA["Cloudflare Access<br/>event queue API"]
     MA --> EQ["Event queue public API<br/>messagebus.gunesis.net<br/>channel project-management-mcp-…<br/>keeps nothing"]
     EQ -. "every subscriber<br/>(not this application's concern)" .-> Other["Other end of the channel<br/>(holds records somewhere)"]
     Other -. "POST /publish (answers)" .-> EQ
@@ -157,25 +157,26 @@ flowchart LR
 
 - **Hosting:** Cloudflare Workers **Free**. Compatibility date `2026-11-16`, flag `nodejs_compat`.
 - **Authentication:** Cloudflare Access **Managed OAuth** with Cloudflare email one-time-PIN sign-in. Every admitted identity must be a **Gmail** address.
-- **Channel:** the event queue at `https://messagebus.gunesis.net`, used **only through its public HTTP API**. At runtime the application calls `POST /publish` and `GET /subscribe`; deploy checks also call `POST /channels` and `GET /limits`. The application knows nothing of how the event queue is built, and shares no binding or code with it.
+- **Channel:** the event queue at `https://messagebus.gunesis.net`, used **only as its [messagebus API reference](https://messagebus.gunesis.net/docs/) describes it**. At runtime the application calls `POST /channels`, `GET /subscribe` and `POST /publish`; deploy checks also call `GET /limits`. The application knows nothing of how the event queue is built, and shares no binding or code with it.
 - **No persistence in the application:** no SQL, KV, D1, R2, Durable Objects, queues, caches or schedulers. Rate limits, concurrency and budgets are **isolate-local** in memory.
 - **The other end of the channel is not this application's concern.** The application specifies the messages it publishes and the answers it accepts (§11). It does not specify what subscribes, how many subscribers there are, or where records are saved.
 
 ### 3.5 Event queue contract the application relies on
 
-These are the properties of the event queue's public API that the application depends on. Nothing else about the event queue is assumed. The only thing the application needs that the API does not yet offer is a service identity (§18 P1).
+These are the properties of the event queue that the application depends on, each as the [messagebus API reference](https://messagebus.gunesis.net/docs/) states it. Nothing else about the event queue is assumed. The only thing the application needs that the reference does not offer is a non-interactive identity (§18 P1).
 
 | Event queue property | Consequence for the application |
 | --- | --- |
-| A channel is a name bound to one JSON Schema (draft 2020-12); `channel_id` = `<name>-<first 32 hex chars of SHA-256 over the schema with sorted keys>`. Creating a channel stores nothing. | The application computes its channel id locally from the configured name and the bundled channel schema (§11.1). Deploy checks confirm the id with `POST /channels`. |
+| A channel is a name bound to one JSON Schema (draft 2020-12). `channel_id` = `<name>-<first 32 hex chars of SHA-256 over the schema's canonical JSON>` (keys sorted at every level, no whitespace, arrays in order). Clients create channels at runtime with `POST /channels {name, schema}` → `201 {channel_id}`; nothing is stored, and creating the same channel again is harmless. | The application computes its channel id locally from the configured name and the bundled channel schema (§11.1), and creates the channel at the start of every session, checking that the answered id equals its own (§5.5). |
 | Every publish is validated against the channel's schema. | Every message on the channel, from this application or from the other end, has the envelope shape of Appendix C. |
-| A publish that does not carry `schema` may be refused with `428`. A publish whose `schema` does not hash to the `channel_id` is refused with `409`. | The application **always sends `schema`** with every publish, so a publish never gets `428`. |
+| A publish body is **only** `channel_id` and `data`; the schema is never sent with a publish, and any other property is refused with `400`. A publish may be answered `428` (the service no longer holds the channel's schema); the documented answer is to create the channel again with `POST /channels` (same name and schema) and publish again. A `428` publish reaches no one. | The application never sends `schema` with a publish. On `428` it does exactly what the reference says: `POST /channels`, then the same publish once more (§11.2). |
 | **Broadcast:** every subscriber connected at publish time receives every message. That includes subscriptions held by the publisher itself. | The channel **does not deliver the application's own messages to it**: its subscription discards them (§11.3). The `delivered` count includes the application's own streams, so it is never evidence that anything else is listening. |
 | **No storage, no replay:** a message published while nobody is subscribed reaches no one. | The application opens its subscription and waits for `: connected` **before** it publishes, so no answer can be missed (§5.5). |
-| Order: each subscriber receives a channel's messages in the order the event queue accepted them. | Parts of one message arrive in order in practice. They are still reassembled by part number. |
-| Request body ≤ 120,000 bytes, schema included (`max_body_bytes` in `GET /limits`). | Envelopes are split into parts of ≤ 65,536 bytes (§11.5). |
-| `GET /subscribe` is an SSE stream: `: connected` once joined, `: ping` every 30 s, events whose `data` is `{"id","channel_id","time","data"}`. | The application reads the stream with a bounded SSE line reader. |
-| The API sits behind Cloudflare Access and accepts only identities that carry an email address; others get `403`. | A Worker has no email identity. This is the one integration prerequisite (§18 P1). |
+| Order: each subscriber receives a channel's messages in the order the event queue received them. | Parts of one message arrive in order in practice. They are still reassembled by part number. |
+| Request bodies are JSON objects sent as `Content-Type: application/json` (otherwise `415`), of at most `max_body_bytes` (120,000, from `GET /limits`; otherwise `413`). A body that breaks its operation's schema, or a missing or invalid parameter, is answered `400`. Every error answer is a JSON object with an `error` string. | Every request is sent as `application/json`. Envelopes are split into parts of ≤ 65,536 bytes (§11.5), so a publish body stays well under the limit. |
+| `GET /subscribe?channel_id=…` is an SSE stream from the moment it is connected: it starts with `retry: 1000`, then `: connected` once it has joined (every publish after that reaches it), then events whose SSE `id` is the event id and whose `data` is `{"id","channel_id","time","data"}`; `: ping` every `heartbeat_interval_ms` while idle. Events published while a stream is not connected are missed. | The application reads the stream with a bounded SSE line reader and ignores `retry:`. It never reconnects within a session: a stream that ends ends the session (§5.5). |
+| The host sits behind Cloudflare Access. Every API request carries the caller's Access token: the `CF_Authorization` cookie (browsers) or the `cf-access-token` header (scripts, token from `cloudflared access login`). The token must name an email address; service tokens are refused with `403`, and a missing or invalid token is `401` or is turned away by Access before it reaches the service. | The application sends its token in `cf-access-token`. A Worker has no email identity of its own, which is the one integration prerequisite (§18 P1). |
+| Cost: a publish is 1 hub request (2 when the service has to look up the schema), opening a stream 1 (or 2), creating a channel 2; idle streams cost nothing. `GET /limits` reports the daily quota `hub_requests_per_day`. | Quota arithmetic in §11.9. |
 
 ---
 
@@ -275,7 +276,7 @@ Toolchain: Node.js **26.13.1**, pnpm **12.24.0** (`engines`, `.node-version`, `p
 2. **First request on an isolate** (`WorkerInstance.fetch`): if no application exists, exactly one request creates it via `WorkerApplication.create(env, request.signal)`:
    - `DeploymentConfig.readWorker(env)` validates configuration (§12). Missing or invalid values throw.
    - `ChannelBudgetConfig.read(env)` builds the hourly `ChannelBudget`.
-   - `ChannelIdentity` computes `<channel name>-<hash>` from `BundledChannelSchema` with WebCrypto SHA-256, using the event queue's hash rule (§11.1). The result must equal the configured channel id. Otherwise creation fails, which catches drift between the deployed schema and the configured channel.
+   - `ChannelIdentity` computes `<channel name>-<hash>` from `BundledChannelSchema` with WebCrypto SHA-256, using the event queue's documented hash rule (§11.1). The result must equal the configured channel id. Otherwise creation fails, which catches drift between the deployed schema and the configured channel.
    - A `WorkerOutboundBudget`, `EventQueueClient` and `ProjectManagementMcpApplication.forWorker(...)` are constructed. These are **local objects only, with no I/O**.
    - Requests that arrive while another request is creating the application get **503 "Service unavailable."** (startup work is never shared across requests). If creation fails, the request gets 503 and the next request retries creation. If the creating request was aborted, the new application is closed and discarded.
 3. **No readiness gate.** A knowledge call's own session is its first contact with the event queue. A wrong credential or an unreachable event queue shows up as `UNAVAILABLE` on that call (§11.2). Anonymous or rejected requests never contact the event queue. Guides and `tools/list` never do.
@@ -349,16 +350,20 @@ sequenceDiagram
     participant Q as Event queue API
     participant O as Other end (not our concern)
     K->>S: open(signal)
+    S->>E: POST /channels {name, schema}
+    E->>Q: fetch (1 subrequest)
+    Q-->>E: 201 {channel_id} (must equal ours)
     S->>E: GET /subscribe?channel_id=…
     E->>Q: fetch (1 subrequest)
-    Q-->>E: ": connected"
+    Q-->>E: "retry: 1000", ": connected"
     loop each round (snapshot, lookups, prefetch levels, candidates, content, publication)
         K->>S: request(type, body)
         S->>B: admit(round, parts, bytes)
         loop each part, in order
-            S->>E: POST /publish {channel_id, schema, data: part}
+            S->>E: POST /publish {channel_id, data: part}
             E->>Q: fetch (1 subrequest)
             Q-->>E: 200 {id, delivered}
+            Note over S,Q: on 428: POST /channels, then this publish once more (§11.2)
         end
         Q-->>O: request parts
         Q-->>E: own request parts (discarded: own source)
@@ -371,15 +376,16 @@ sequenceDiagram
     S->>E: abort stream
 ```
 
-1. **Subscribe first.** `GET <channel URL>/subscribe?channel_id=<id>` with the channel credential. The session waits for the `: connected` comment for at most **3 s**. Only after it arrives is every later publish sure to reach this stream. The event queue keeps nothing, so an answer published before the stream joined would be lost. Non-200, timeout or a closed stream → `UNAVAILABLE` "Knowledge channel unavailable."
-2. **Rounds.** `ChannelBudget` admits each round, its publishes and its sent bytes, all or none. Exhausted → `RESOURCE_LIMIT` naming the UTC hour it clears. Each request part is published in order, awaiting `200` before the next. A part is **never republished**: a failed publish may still have been delivered. Status handling is in §11.2.
-3. **Receive.** SSE events are read with `SseLineReader` (bounded lines and events). Each event goes through the filters of §11.3 in order. The application's own messages and anything not answering the current round are discarded and counted as foreign events.
-4. **First complete answer wins.** Parts of one answer `message_id` are collected until all `parts` are present (§11.5). The first answer that is complete and verified (§11.6) ends the round. Later answers to the same request are discarded.
-5. **Per-session cache.** Records received are cached for the session (≤ 4,096 entries) so that no record is asked for twice.
-6. **Consistency.** Item, document and content records are immutable once published: an exact pin or content id always names the same record. Only heads change. A read resolves heads in its first round and then follows exact pins only, so it sees one consistent state. A write is checked at publication by the head compare-and-set (§9.3).
-7. **Close.** The subscription fetch is aborted in `finally`. The session settles before its concurrency slot is released.
-8. **Deadline.** The session runs inside the tool call's 10 s deadline. No complete answer in time → `UNAVAILABLE`.
-9. **Uncertain outcome.** Once any part of a `knowledge.published` message has been accepted (`200`), the write may have been applied. From then on, a timeout, cancellation, transport loss or invalid acknowledgement returns `UNAVAILABLE` "Write outcome uncertain; verify current knowledge before retrying."
+1. **Create the channel.** Clients create channels at runtime, so the session starts with `POST <channel URL>/channels {"name": <channel name>, "schema": <bundled schema>}`. The answered `channel_id` must equal the configured one; otherwise the session fails as a configuration fault. Creating the channel again is harmless and stores nothing.
+2. **Subscribe before publishing.** `GET <channel URL>/subscribe?channel_id=<id>` with the channel credential. The session waits for the `: connected` comment for at most **3 s**. Only after it arrives is every later publish sure to reach this stream. The event queue keeps nothing, so an answer published before the stream joined would be lost. Non-200, timeout or a closed stream → `UNAVAILABLE` "Knowledge channel unavailable."
+3. **Rounds.** `ChannelBudget` admits each round, its publishes and its sent bytes, all or none. Exhausted → `RESOURCE_LIMIT` naming the UTC hour it clears. Each request part is published in order, awaiting `200` before the next. A part is **never republished** after any outcome other than `428`: a failed publish may still have been delivered. A `428` publish reaches no one, so the reference's answer to it (create the channel again, publish again) is not a republish. Status handling is in §11.2.
+4. **Receive.** SSE events are read with `SseLineReader` (bounded lines and events). Each event goes through the filters of §11.3 in order. The application's own messages and anything not answering the current round are discarded and counted as foreign events.
+5. **First complete answer wins.** Parts of one answer `message_id` are collected until all `parts` are present (§11.5). The first answer that is complete and verified (§11.6) ends the round. Later answers to the same request are discarded.
+6. **Per-session cache.** Records received are cached for the session (≤ 4,096 entries) so that no record is asked for twice.
+7. **Consistency.** Item, document and content records are immutable once published: an exact pin or content id always names the same record. Only heads change. A read resolves heads in its first round and then follows exact pins only, so it sees one consistent state. A write is checked at publication by the head compare-and-set (§9.3).
+8. **Close.** The subscription fetch is aborted in `finally`. The session settles before its concurrency slot is released.
+9. **Deadline.** The session runs inside the tool call's 10 s deadline. No complete answer in time → `UNAVAILABLE`.
+10. **Uncertain outcome.** Once any part of a `knowledge.published` message has been accepted (`200`), the write may have been applied. From then on, a timeout, cancellation, transport loss or invalid acknowledgement returns `UNAVAILABLE` "Write outcome uncertain; verify current knowledge before retrying."
 
 ### 5.6 Write lifecycle
 
@@ -1103,7 +1109,7 @@ Wraps JWKS and introspection calls. After a failure, calls are refused for `min(
 ### 10.12 Channel trust boundary
 
 - **Endpoint.** The channel URL must be a canonical HTTPS origin with no credentials, path, query or fragment. The Node host may also use `http://127.0.0.1:<port>` for a local event queue. Every channel fetch goes only to that origin, with `redirect: "error"` and `cache: "no-store"`.
-- **Credential.** The application authenticates to the event queue's Access application with its own service credential (`PROJECT_MANAGEMENT_MCP_CHANNEL_ACCESS_CLIENT_ID` / `PROJECT_MANAGEMENT_MCP_CHANNEL_ACCESS_CLIENT_SECRET`, subject to §18 P1). It never forwards a caller's assertion or token to the event queue.
+- **Credential.** The application authenticates to the event queue the way its reference documents for scripts: an Access token, naming an email address, in the `cf-access-token` header (`PROJECT_MANAGEMENT_MCP_CHANNEL_ACCESS_TOKEN`, subject to §18 P1). It never forwards a caller's assertion or token to the event queue.
 - **Nothing about callers crosses the channel.** Messages carry knowledge records and record keys only: no principal, email, scope, token, peer or telemetry.
 - **Who can read.** Channel ids are not secret; they are derived from a public name and schema. Every identity the event queue admits can subscribe to the channel, and so can see every request, every answer and every publication, which means all knowledge. The confidentiality boundary of the knowledge is therefore the event queue's allow list.
 - **Who can answer.** Every identity the event queue admits can publish on the channel. An answer needs the request's `correlation_id`, which every subscriber sees. The authenticity of records received therefore also rests on the event queue's allow list (§18 P3).
@@ -1118,19 +1124,20 @@ This section is everything that crosses the channel: the messages the backend pu
 
 ### 11.1 Channel identity and schema
 
-- **One channel per stage** (§3.2): `project-management-mcp` or `project-management-mcp-rc`. Both meet the event queue's rule of 1–25 characters of `a-z`, `0-9`, `-`.
+- **One channel per stage** (§3.2): `project-management-mcp` or `project-management-mcp-rc`. Both meet the reference's `ChannelName` rule: 1–25 characters of `a-z`, `0-9` and `-`, not starting or ending with `-`.
 - **Schema:** `schemas/channel-v1.schema.json` (Appendix C), an application input bundled byte-exact (`BundledChannelSchema`). Compact serialization ≤ 16,384 bytes (checked by test).
-- **Channel id** = `<name>-<hash>`, where `hash` is the first 32 lowercase hex characters of SHA-256 over the schema's canonical JSON (object keys sorted at every level, arrays in order, `JSON.stringify` scalars). This is the event queue's published rule. `ChannelIdentity` computes it at application creation and requires it to equal `PROJECT_MANAGEMENT_MCP_CHANNEL_ID`. The deploy workflow confirms the same value with `POST /channels` (§13.2).
+- **Channel id** = `<name>-<hash>`, where `hash` is the first 32 lowercase hex characters of SHA-256 over the schema's canonical JSON (object keys sorted at every level, no whitespace, arrays in their order). This is the rule the reference publishes. `ChannelIdentity` computes it at application creation and requires it to equal `PROJECT_MANAGEMENT_MCP_CHANNEL_ID`. Every session's `POST /channels` (§5.5) and the deploy workflow (§13.2) confirm the same value.
 - **Schema changes.** A different schema is a different channel, and whatever holds the records must follow it to the new id. Channel schema changes therefore need explicit operator approval.
 
 ### 11.2 Event queue calls the application makes
 
 | Call | When | Request | Handling |
 | --- | --- | --- | --- |
-| `GET /subscribe?channel_id=<id>` | Once per session, first | Channel credential headers; `Accept: text/event-stream` | `200` + SSE → wait for `: connected` (≤ 3 s). Anything else, or the stream ending before `: connected` → `UNAVAILABLE` "Knowledge channel unavailable." (`channel_unavailable`; 401/403 → `channel_rejected`) |
-| `POST /publish` | Once per message part, after `: connected` | `{"channel_id": <id>, "schema": <bundled schema>, "data": <envelope part>}` | `200 {id, delivered}` → next part (`delivered` is ignored). `401`/`403` → `channel_rejected`. `409` (schema does not hash to the id) → configuration fault. `413`/`422` → encoding fault. `428` → should not occur, because `schema` is always sent. `5xx`/network → channel unavailable. Every failure → `UNAVAILABLE`, with the uncertain-write message once a publication part was accepted (§5.5 step 9). Never retried. |
+| `POST /channels` | Once per session, first; again after a `428` | `cf-access-token`; `Content-Type: application/json`; `{"name": <channel name>, "schema": <bundled schema>}` | `201 {channel_id}` equal to the configured id → continue. A different id, `400` or `422` (schema not loadable) → configuration fault. `401`/`403` → `channel_rejected`. `413`/`415` → encoding fault. `500`/network → channel unavailable. Every failure → `UNAVAILABLE` "Knowledge channel unavailable." |
+| `GET /subscribe?channel_id=<id>` | Once per session, after `POST /channels` | `cf-access-token`; `Accept: text/event-stream` | `200` + SSE → skip `retry:`, wait for `: connected` (≤ 3 s). Anything else, or the stream ending before `: connected` → `UNAVAILABLE` "Knowledge channel unavailable." (`channel_unavailable`; 401/403 → `channel_rejected`) |
+| `POST /publish` | Once per message part, after `: connected` | `cf-access-token`; `Content-Type: application/json`; `{"channel_id": <id>, "data": <envelope part>}` and nothing else | `200 {id, delivered}` → next part (`delivered` is ignored). `428` → the reference's answer: `POST /channels`, then the same publish once more; a second `428` → channel unavailable. `401`/`403` → `channel_rejected`. `400`/`413`/`415`/`422` → encoding fault. `500`/network → channel unavailable. Every failure → `UNAVAILABLE`, with the uncertain-write message once a publication part was accepted (§5.5 step 10). Never retried otherwise. |
 
-Every fetch uses the `ExecutionDeadline` signal and counts against `WorkerOutboundBudget`. `POST /channels` and `GET /limits` are never called at runtime.
+Every fetch uses the `ExecutionDeadline` signal and counts against `WorkerOutboundBudget`. Access may turn a request away before it reaches the service; with `redirect: "error"` that is a fetch failure → channel unavailable. Any answer the reference does not document is treated as channel unavailable. `GET /limits` is never called at runtime.
 
 ### 11.3 Envelope
 
@@ -1258,7 +1265,7 @@ Candidates are the identities in **current heads only**: a head as a collection 
 
 ### 11.5 Parts and reassembly
 
-- A serialized envelope part is ≤ **65,536 bytes**. With the schema (≤ 16,384) and `channel_id`, a publish stays well under the event queue's 120,000-byte body limit.
+- A serialized envelope part is ≤ **65,536 bytes**. With `channel_id`, a publish body stays well under the event queue's 120,000-byte body limit. The channel's schema (≤ 16,384 bytes) is sent only with `POST /channels`.
 - A logical message has ≤ **32 parts**, so it is ≤ **2 MiB**.
 - Part 1 carries every non-array field of the body plus the first slice of each array. Parts 2…n carry only array slices: `documents`, `frames`, `contexts`, `rules`, `content`, `candidates`, `pins`, `ids`.
 - A record is never split. Every record fits in one part: payloads are ≤ 4,096 bytes before JSON escaping, and inline schemas ≤ 16 KiB.
@@ -1270,7 +1277,7 @@ Candidates are the identities in **current heads only**: a head as a collection 
 
 Before the domain logic sees an answer:
 
-1. Each part matches the bundled channel schema (the event queue validates every publish too).
+1. Each part matches the bundled channel schema (the event queue validates every publish's `data` too).
 2. All parts are present, and the answer type matches the request.
 3. Every `content.id` equals SHA-256 of its `text`.
 4. Every returned record answers a key that was asked for: a requested pin, id or collection, or a candidate within the requested `kinds`/`scope` that comes after `after` in order. Nothing else is accepted. At most one current document per collection.
@@ -1296,7 +1303,7 @@ These expectations describe answers, not any particular subscriber. Whatever sub
 | Layer | Scope | Limits | On exhaustion |
 | --- | --- | --- | --- |
 | Session bounds | Per tool call | `: connected` within 3 s; ≤ 16 rounds; ≤ 32 parts per message; ≤ 2 MiB logical answer; ≤ 4,096 events read; ≤ 131,072 bytes per event; ≤ 8 MiB received bytes; ≤ 4,096 cached records; within the 10 s deadline | `UNAVAILABLE` (`RESOURCE_LIMIT` for a publication too large to send) |
-| `WorkerOutboundBudget` | Per Worker request (AsyncLocalStorage) | 47 subrequests: 1 subscribe + 1 per published part + key fetches | `RESOURCE_LIMIT` "Worker outbound operation allowance exhausted." |
+| `WorkerOutboundBudget` | Per Worker request (AsyncLocalStorage) | 47 subrequests: 1 channel creation + 1 subscribe + 1 per published part (+ 2 per `428`) + key fetches | `RESOURCE_LIMIT` "Worker outbound operation allowance exhausted." |
 | `ChannelBudget` | Per instance per **UTC clock hour** | From `PROJECT_MANAGEMENT_MCP_CHANNEL_MAX_*` (deployed: 2,048 rounds, 4,096 published parts, 32 MiB sent, 128 MiB received) | `RESOURCE_LIMIT` "Aggregate channel budget exhausted until <ISO time>. Do not retry before then." |
 | Concurrent sessions | Per instance | Bounded by the authenticated and per-principal concurrency slots (128 / 4) | 429 |
 
@@ -1304,15 +1311,15 @@ Sessions run concurrently; there is no transaction queue. Rounds and bytes of a 
 
 ### 11.9 Event queue quota arithmetic
 
-The event queue publishes its daily request quota at `GET /limits`, and that quota is shared by **every** channel on it. By its public contract, each publish and each opened stream is one request. The figures below count the application's side, plus one answer per round from the other end:
+The event queue publishes its daily quota at `GET /limits` (`hub_requests_per_day`), and that quota is shared by **every** channel on it. By its reference, creating a channel costs 2 hub requests, opening a stream 1, and a publish 1 (each 1 more when the service has to look up the schema). The figures below count the application's side, plus one answer per round from the other end, at the lower cost:
 
 | Call | Rounds (typical) | Event queue requests |
 | --- | --- | --- |
-| `get_knowledge` of one section | snapshot + 2–3 closure levels = 3–4 | 1 + 2 × rounds ≈ 7–9 |
-| `search_knowledge` page | candidates + payloads (+ sizing) = 2–6 | ≈ 5–13 |
-| `write_knowledge` edit | snapshot + 1–3 lookups + content + publication = 4–6 | ≈ 9–13 |
+| `get_knowledge` of one section | snapshot + 2–3 closure levels = 3–4 | 3 + 2 × rounds ≈ 9–11 |
+| `search_knowledge` page | candidates + payloads (+ sizing) = 2–6 | ≈ 7–15 |
+| `write_knowledge` edit | snapshot + 1–3 lookups + content + publication = 4–6 | ≈ 11–15 |
 
-That is about 1 + 2 per round: the subscribe, then one publish by the application and at least one answer per round. With a published quota of 100,000 requests a day, roughly 10 requests per knowledge call allow about **10,000 knowledge calls a day** across everything on the event queue. Once the quota is spent, calls to the event queue fail and the application answers `UNAVAILABLE`. The hourly `ChannelBudget` keeps one isolate from consuming the shared quota.
+That is about 3 + 2 per round: the channel creation and the subscribe, then one publish by the application and at least one answer per round. With a published quota of 100,000 hub requests a day, roughly 12 per knowledge call allow about **8,000 knowledge calls a day** across everything on the event queue. Once the quota is spent, calls to the event queue fail and the application answers `UNAVAILABLE`. The hourly `ChannelBudget` keeps one isolate from consuming the shared quota.
 
 ---
 
@@ -1325,10 +1332,9 @@ That is about 1 + 2 per round: the subscribe, then one publish by the applicatio
 | `PROJECT_MANAGEMENT_MCP_RESOURCE_URL` | required | required | `https://<host>/mcp`; no credentials, query or fragment. Defines the only served origin and path; host allowlist = its host. |
 | `PROJECT_MANAGEMENT_MCP_ALLOWED_ORIGINS` | optional | optional | Comma-separated exact HTTPS origins (≤ 32). Unset in both stages. |
 | `PROJECT_MANAGEMENT_MCP_CHANNEL_URL` | required | required | Event queue origin, canonical HTTPS (`https://messagebus.gunesis.net`). The Node host may use `http://127.0.0.1:<port>`. |
-| `PROJECT_MANAGEMENT_MCP_CHANNEL_NAME` | required | required | `project-management-mcp` / `project-management-mcp-rc`; the event queue name rule |
+| `PROJECT_MANAGEMENT_MCP_CHANNEL_NAME` | required | required | `project-management-mcp` / `project-management-mcp-rc`; the reference's `ChannelName` rule |
 | `PROJECT_MANAGEMENT_MCP_CHANNEL_ID` | required | required | Expected channel id; must equal `<name>-<hash of the bundled schema>` or creation fails |
-| `PROJECT_MANAGEMENT_MCP_CHANNEL_ACCESS_CLIENT_ID` | required | optional | Service credential id for the event queue's Access application (§18 P1) |
-| `PROJECT_MANAGEMENT_MCP_CHANNEL_ACCESS_CLIENT_SECRET` | secret, required | optional | Its secret; must differ from `PROJECT_MANAGEMENT_MCP_CURSOR_KEY` |
+| `PROJECT_MANAGEMENT_MCP_CHANNEL_ACCESS_TOKEN` | secret, required | optional | Access token sent as `cf-access-token` to the event queue (§10.12, §18 P1); must differ from `PROJECT_MANAGEMENT_MCP_CURSOR_KEY` |
 | `PROJECT_MANAGEMENT_MCP_CURSOR_KEY` | secret, **required** | optional | base64url of 32–64 random bytes; must differ from the channel secret. Rotating it only invalidates open cursors. |
 | `PROJECT_MANAGEMENT_MCP_ACCESS_ISSUER` | required | — | `https://<team>.cloudflareaccess.com` |
 | `PROJECT_MANAGEMENT_MCP_ACCESS_AUDIENCE` | required | — | The application's Access AUD (64 hex) |
@@ -1375,7 +1381,7 @@ Per stage it declares: Worker name, hostname, **channel name and id**, MCP serve
 
 **Temporary** settings exist only during a run and are restored by an `always()` job or the token sweeper. They are the test Gmail identity in the rc Allow policy, and Bot Fight Mode off during smoke checks.
 
-Token profiles (`cloudflare-config`, `deploy`, `oauth-arm`, `oauth-recovery`) define the permissions of short-lived per-run tokens (prefix `project-management-mcp-run-`) minted from the single master token. The application's service credential for the event queue is declared according to §18 P1. The event queue's own access control is not managed here.
+Token profiles (`cloudflare-config`, `deploy`, `oauth-arm`, `oauth-recovery`) define the permissions of short-lived per-run tokens (prefix `project-management-mcp-run-`) minted from the single master token. The application's credential for the event queue is declared according to §18 P1. The event queue's own access control is not managed here.
 
 ---
 
@@ -1394,7 +1400,7 @@ Token profiles (`cloudflare-config`, `deploy`, `oauth-arm`, `oauth-recovery`) de
 | --- | --- | --- |
 | **CI** (`ci.yml`) | push to `main`, PR (non-doc paths) | Build (frozen install, audit, Worker bundle dry run; on `main` store bundle by commit) → Unit tests → Integration tests (Linux with local Worker runtime and the in-process `FakeEventQueue`; Windows browser-callback/PowerShell handoff) → Record evidence and version (`main`) → Release candidate |
 | **Release candidate** (reusable) | called by CI | Apply `cicd/cloudflare.json` to `rc` → deploy rc → integration + `e2e-channel` + `e2e-oauth2` (normal) + `e2e-oauth2` (S2 drill) → append release-candidate evidence, verify promotion gate. One RC at a time. There is no database to reset. |
-| **Deploy** (reusable) | called | Restore stored bundle (never rebuild) → **channel identity check**: `POST /channels {name, schema}` must return the stage's channel id (creating a channel stores nothing), and `GET /limits` must report `schema_draft` `2020-12` and `max_body_bytes` ≥ 120,000 → per-run token → upload Worker with settings and secrets → workers.dev off, attach hostname, verify DNS → read-only smoke check (Access in front, discovery metadata names the stage resource, the commit's version active alone at 100%) → restore Bot Fight Mode → delete token. With a digest (promotion), refuses any other bundle. |
+| **Deploy** (reusable) | called | Restore stored bundle (never rebuild) → **channel identity check**: `POST /channels {name, schema}` must answer `201` with the stage's channel id (creating a channel stores nothing), and `GET /limits` must report `schema_draft` `2020-12`, `max_body_bytes` ≥ 120,000 and `max_channel_name_length` ≥ the channel name's length → per-run token → upload Worker with settings and secrets → workers.dev off, attach hostname, verify DNS → read-only smoke check (Access in front, discovery metadata names the stage resource, the commit's version active alone at 100%) → restore Bot Fight Mode → delete token. With a digest (promotion), refuses any other bundle. |
 | **Promote** | manual (operator only) | Gate: commit's evidence note must hold CI, RC and both `e2e-oauth2` records with every check observed → apply config to production → deploy the RC's exact bundle (same sha256) → smoke check → promotion record → tag `v<version>` |
 | **Rollback** | manual (operator only) | Redeploy an earlier promoted production Worker version (exact bundle + bindings) after verifying that its bundled channel schema produces production's channel id (a rollback across a channel schema change would use a channel whose records are elsewhere); never changes Cloudflare config |
 | **Cloudflare config** (reusable) | rc / Promote only | Apply and re-plan declared settings; fail on drift; never deletes unnamed settings |
@@ -1413,7 +1419,7 @@ Each tested `main` commit gets an append-only git note on `refs/notes/ci-evidenc
 
 ### 13.4 Secrets
 
-GitHub secrets only: `CLOUDFLARE_MASTER_TOKEN`, `PROJECT_MANAGEMENT_MCP_REPO_WRITE_TOKEN`, `PROJECT_MANAGEMENT_MCP_CHANNEL_ACCESS_CLIENT_SECRET`, `PROJECT_MANAGEMENT_MCP_GMAIL_APP_PASSWORD`, `PROJECT_MANAGEMENT_MCP_CURSOR_KEY`, and the test record store's event queue credential for `e2e-channel`. No GitHub variables or environments. No long-lived Cloudflare token other than the master.
+GitHub secrets only: `CLOUDFLARE_MASTER_TOKEN`, `PROJECT_MANAGEMENT_MCP_REPO_WRITE_TOKEN`, `PROJECT_MANAGEMENT_MCP_CHANNEL_ACCESS_TOKEN`, `PROJECT_MANAGEMENT_MCP_GMAIL_APP_PASSWORD`, `PROJECT_MANAGEMENT_MCP_CURSOR_KEY`, and the test record store's event queue credential for `e2e-channel`. No GitHub variables or environments. No long-lived Cloudflare token other than the master.
 
 ### 13.5 Operational notes
 
@@ -1430,14 +1436,14 @@ GitHub secrets only: `CLOUDFLARE_MASTER_TOKEN`, `PROJECT_MANAGEMENT_MCP_REPO_WRI
 
 - `pnpm test` = `node --test tests/unit/*.test.mjs tests/integration/*.test.mjs`.
 - **Test support:**
-  - **`FakeEventQueue`** is an in-process publish/subscribe with the event queue's observable behaviour: broadcast to every connected subscriber including the publisher's own, no storage or replay, `: connected`, schema validation, body limit, and the `delivered` count.
+  - **`FakeEventQueue`** is an in-process publish/subscribe that behaves as the event queue's reference documents: `POST /channels` answering the channel id, publish bodies of only `channel_id` and `data` (`400` otherwise), `415` without `application/json`, broadcast to every connected subscriber including the publisher's own, no storage or replay, `retry: 1000` then `: connected`, schema validation (`422`), the body limit (`413`), the `delivered` count, and an on-demand `428` for a channel whose schema it has been told to forget.
   - **`TestRecordStore`** is an in-memory subscriber that answers `documents`, `items`, `content` and `candidates` requests and applies publications with the head compare-and-set (§11.7). It is test-only and never ships.
 - **Unit** (in process):
   - Markdown reading and writing; reference resolution; mutation planning; knowledge read, search and store; forks. These run against `ChannelKnowledgeSource` + `FakeEventQueue` + `TestRecordStore`.
   - Envelope parts and reassembly; receive filters, including discarding the application's own messages; record verification.
-  - Session ordering (no publish before `: connected`), no republish, timeouts, re-planning after `head_changed`.
+  - Session ordering (`POST /channels`, then no publish before `: connected`), no republish, the `428` answer (create again, publish once more; a second `428` fails), timeouts, re-planning after `head_changed`.
   - Strict JSON; schema admission and validation; rate and concurrency limiters; deadlines; backoff; OAuth/JWT/assertion verification; the MCP endpoint and security endpoint; transports; Worker instance and budgets; telemetry.
-  - The public contract; the guide boundary (bundled guides byte-equal to `guides/`); the bundled channel schema byte-equal to `schemas/` and ≤ 16 KiB; channel id computation against the event queue's hash rule; production config; CI/CD scripts and every workflow's cleanup-plugin rule.
+  - The public contract; the guide boundary (bundled guides byte-equal to `guides/`); the bundled channel schema byte-equal to `schemas/` and ≤ 16 KiB; channel id computation against the reference's hash rule; production config; CI/CD scripts and every workflow's cleanup-plugin rule.
   - An **architecture test**: literal relative imports, one exported class per file, no runtime import cycles, and no import of `tests/support` from `src/`.
 - **Integration** (child processes, sockets, temp git repos):
   - Application startup and channel identity; Node listener; process lifecycle (signals, drain, exit codes); production entry.
@@ -1456,11 +1462,11 @@ GitHub secrets only: `CLOUDFLARE_MASTER_TOKEN`, `PROJECT_MANAGEMENT_MCP_REPO_WRI
 Channel acceptance:
 
 - The application never consumes its own messages.
-- It publishes only after `: connected`.
+- Each session creates the channel first and checks the answered id; it publishes only after `: connected`.
 - Late, partial, duplicate and second answers are ignored.
 - A forged content id, an unrequested record or a changed record → `UNAVAILABLE`.
 - No answer → `UNAVAILABLE` within 10 s, with the uncertain-write message after a publication.
-- `428` never occurs.
+- No publish body carries anything but `channel_id` and `data`. A `428` is answered by `POST /channels` and exactly one more publish.
 - No principal, email or scope appears in any published message.
 
 ### 14.3 Live OAuth revocation acceptance (S1–S6, every release candidate)
@@ -1539,7 +1545,7 @@ These binding rules shape the application and constrain any change:
 | Snapshot | Members per kind / stored associations | 4,096 / 128 |
 | Channel | Envelope part / parts per message / logical message | 65,536 B / 32 / 2 MiB |
 | | Bundled channel schema | ≤ 16,384 B |
-| | Event queue body (theirs) | 120,000 B |
+| | Event queue body (theirs, `max_body_bytes`) | 120,000 B |
 | | Keys per request: documents / pins / content ids / candidates | 64 + 64 / 256 / 256 / 129 |
 | | `: connected` wait; rounds per session | 3 s; 16 |
 | | Events read / bytes per event / bytes received per session | 4,096 / 131,072 B / 8 MiB |
@@ -1583,8 +1589,8 @@ These binding rules shape the application and constrain any change:
 
 | # | Decision | Why it is open | Recommendation |
 | --- | --- | --- | --- |
-| **P1** | **The application's identity on the event queue (blocking).** | The event queue's API accepts only identities that carry an email address and answers `403` to any other. A Worker cannot sign in with an email one-time PIN, and the application must not forward its callers' assertions. | The event queue's public API needs to accept a non-interactive service identity (for example a Cloudflare Access service token on an allow list), with one credential per stage. Until it does, a deployed Worker cannot reach the channel. |
-| **P2** | Reaching the event queue from the Worker | The application's Worker calls `https://messagebus.gunesis.net` on the same Cloudflare account and zone. It must be verified on rc that this call reaches the API through Access with the service credential honoured. | Verify in the first release candidate before promotion. |
+| **P1** | **The application's identity on the event queue (blocking).** | The event queue's reference documents two credentials, the `CF_Authorization` browser cookie and a `cf-access-token` from `cloudflared access login`, and requires the token to name an email address; service tokens get `403`. Both are obtained by an interactive sign-in by a person on the allow list. A Worker cannot sign in itself, and the application must not forward its callers' assertions. | The event queue's reference needs to document a non-interactive identity for services, with one credential per stage. Until it does, a deployed Worker cannot reach the channel. |
+| **P2** | Reaching the event queue from the Worker | The application's Worker calls `https://messagebus.gunesis.net` on the same Cloudflare account and zone. It must be verified on rc that this call reaches the API through Access with the application's credential honoured. | Verify in the first release candidate before promotion. |
 | **P3** | Authenticity and confidentiality on the channel | Every identity the event queue admits can read all traffic and answer requests (§10.12). Content is hash-checked, but document, item and head records are not. | Accept for now, with trust = the event queue's allow list. If needed later, add a `mac` envelope field (HMAC over the canonical envelope with a key shared with whatever holds the records). That is a new channel schema and needs approval. |
 | **P4** | Nothing answers yet | By design, what subscribes on the other end and where records are saved is not this application's concern. Until something answers (§11.7), knowledge tools return `UNAVAILABLE`. `TestRecordStore` shows the smallest thing that answers correctly. | No decision needed for this application; noted so that "unavailable" is not mistaken for a defect. |
 | **P5** | Hourly budget values | The deployed `PROJECT_MANAGEMENT_MCP_CHANNEL_MAX_*` values are first estimates. They must leave room for every other channel in the event queue's shared daily quota (§11.9). | Revisit after the first RC timings. |
@@ -2017,8 +2023,8 @@ Rejections publish nothing. Correct errors and review conflicts before retrying.
 | `src/write/MutationPlanner.ts`, `DefinitionForks.ts`, `MutationPlan.ts` | Write planning (§9.3) |
 | `src/channel/ChannelIdentity.ts`, `BundledChannelSchema.ts` | Channel id from name + bundled schema; byte-exact schema |
 | `src/channel/EnvelopeCodec.ts`, `PartAssembler.ts` | Envelope encoding, parts, reassembly, receive filters |
-| `src/channel/ChannelSession.ts` | One subscription per tool call; request/answer rounds; per-session record cache (§5.5) |
-| `src/channel/EventQueueClient.ts`, `SseLineReader.ts` | `GET /subscribe` and `POST /publish` with schema and channel credential; bounded SSE parsing |
+| `src/channel/ChannelSession.ts` | One channel creation and one subscription per tool call; request/answer rounds; per-session record cache (§5.5) |
+| `src/channel/EventQueueClient.ts`, `SseLineReader.ts` | `POST /channels`, `GET /subscribe` and `POST /publish` exactly as the event queue's reference documents them, with the channel credential; the `428` answer; bounded SSE parsing |
 | `src/channel/ChannelKnowledgeSource.ts` | `snapshot`, `lookup`, `prefetch`, `candidates` over channel rounds |
 | `src/channel/KnowledgePublication.ts` | Content check, one atomic publication, acknowledgement and head compare-and-set outcome |
 | `src/channel/RecordVerifier.ts` | Answer checks (§11.6) |
