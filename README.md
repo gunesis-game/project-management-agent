@@ -1,4 +1,4 @@
-# project-management-mcp
+# project-management-agent
 
 A knowledge model for AI agents: small, exact, versioned knowledge that agents discover, navigate, apply and author.
 
