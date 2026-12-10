@@ -1,14 +1,8 @@
 # project-management-mcp
 
-An MCP server for focused, content-addressed knowledge and rules. Knowledge is read and written as JSON records over one pub/sub channel on the messagebus, used only as its [API reference](https://messagebus.gunesis.net/docs/) describes it.
+A knowledge model for AI agents: small, exact, versioned knowledge that agents discover, navigate, apply and author.
 
-The specification is split into stand-alone modules. Each module has its own document and its own API (a typed interface and an equivalent HTTP API), and can run on its own.
+Knowledge is organised by **subject**. Each subject is an ordered set of **sections** (perspectives on it), grounded in shared **contexts** (background) that carry **rules** (what holds of the subject). Together they form one layered graph that never loops back on itself. An agent finds a node, reads its detail, and steps upwards only when it needs more, so the knowledge it holds grows only as far as its task requires.
 
-- [System overview](docs/README.md): purpose, terminology, the module map and dependency graph, module API conventions and deployment modes
-- [gateway](docs/gateway.md): the public MCP interface, its five tools, validation, errors and guides
-- [access](docs/access.md): authentication, scopes, rate limits, concurrency and security diagnostics
-- [knowledge-engine](docs/knowledge-engine.md): the knowledge model; search, read and write
-- [markdown-codec](docs/markdown-codec.md): canonical Markdown ↔ JSON, strict JSON, rule schemas and content ids
-- [record-channel](docs/record-channel.md): knowledge records over the messagebus channel
-- [operations](docs/operations.md): stages, composition and hosts, configuration, deployment and verification
-- [AGENTS.md](AGENTS.md): rules for agents working on the specification
+- [The knowledge model](docs/model.md): the single, canonical description of the model and how an AI agent uses it
+- [AGENTS.md](AGENTS.md): rules for agents working in this repository
