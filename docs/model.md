@@ -1,6 +1,6 @@
 # The Knowledge Model
 
-This document is the single, canonical description of the knowledge model of project-management-mcp and of how an AI agent uses it. It describes **what knowledge is, how it is shaped, how it changes, and how an agent finds, reads, applies and authors it**.
+This document is the single, canonical description of the knowledge model of project-management-agent and of how an AI agent uses it. It describes **what knowledge is, how it is shaped, how it changes, and how an agent finds, reads, applies and authors it**.
 
 It deliberately says nothing about how the model is realised: no modules, transports, protocols, formats on the wire, storage, deployment or code. Those are implementation choices, outside the model.
 
